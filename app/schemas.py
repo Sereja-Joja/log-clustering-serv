@@ -49,7 +49,6 @@ class TrainResponse(BaseModel):
 
 
 class LogRequestRecord(BaseModel):
-    """Запись из истории запросов."""
     id: int
     raw_log: str
     preprocessed: str

@@ -1,0 +1,207 @@
+import uuid
+import shutil
+from contextlib import asynccontextmanager
+from pathlib import Path
+
+from fastapi import FastAPI, HTTPException, UploadFile, File, Query, Depends
+from fastapi.middleware.cors import CORSMiddleware
+
+from preprocessing.preprocess import load_and_preprocess, preprocess, parse_line
+from clust_model.clustering import (
+    vectorize, cluster, build_cluster_info,
+    compute_anomaly_threshold, evaluate, predict,
+    save_model, load_model,
+)
+from schemas import (
+    PredictRequest, PredictResponse, BatchPredictRequest,
+    ClusterResponse, ModelInfoResponse, TrainResponse,
+)
+
+MODEL_DIR = Path("model")
+DATA_DIR = Path("data")
+
+
+
+class AppState:
+
+    def __init__(self):
+        self.vectorizer = None
+        self.labels = None
+        self.cluster_info = None
+        self.metrics = None
+
+    @property
+    def is_loaded(self) -> bool:
+        return self.vectorizer is not None and self.cluster_info is not None
+
+    def load(self):
+        if MODEL_DIR.exists() and (MODEL_DIR / "vectorizer.joblib").exists():
+            self.vectorizer, self.labels, self.cluster_info, self.metrics = load_model(MODEL_DIR)
+
+    def save(self):
+        save_model(MODEL_DIR, self.vectorizer, self.labels, self.cluster_info, self.metrics)
+
+
+state = AppState()
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    state.load()
+    if state.is_loaded:
+        print(f"Модель загружена: {len(state.cluster_info)} кластеров")
+    else:
+        print("Модель не найдена — используйте POST /train для обучения")
+    yield
+
+
+def require_model():
+    if not state.is_loaded:
+        raise HTTPException(
+            status_code=503,
+            detail="Модель не обучена. Отправьте POST /train с файлом логов.",
+        )
+
+
+def preprocess_raw_log(raw_log: str) -> str:
+    parsed = parse_line(raw_log)
+    if parsed:
+        return preprocess(parsed)
+    return raw_log.strip().lower()
+
+
+app = FastAPI(
+    title="Log Clustering Service",
+    description="Сервис кластеризации логов для аналитиков SOC",
+    version="1.0.0",
+    lifespan=lifespan,
+)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+@app.post("/predict", response_model=PredictResponse)
+def predict_event(request: PredictRequest, _=Depends(require_model)):
+    preprocessed = preprocess_raw_log(request.raw_log)
+    result = predict(preprocessed, state.vectorizer, state.cluster_info)
+    return PredictResponse(preprocessed=preprocessed, **result)
+
+
+@app.post("/predict/batch", response_model=list[PredictResponse])
+def predict_batch(request: BatchPredictRequest, _=Depends(require_model)):
+    results = []
+    for raw_log in request.raw_logs:
+        preprocessed = preprocess_raw_log(raw_log)
+        result = predict(preprocessed, state.vectorizer, state.cluster_info)
+        results.append(PredictResponse(preprocessed=preprocessed, **result))
+    return results
+
+
+@app.get("/clusters", response_model=list[ClusterResponse])
+def get_clusters(
+    min_size: int = Query(0, ge=0),
+    _=Depends(require_model),
+):
+    clusters = []
+    for cluster_id, info in state.cluster_info.items():
+        if isinstance(cluster_id, str) or cluster_id == -1:
+            continue
+        if info["size"] < min_size:
+            continue
+        clusters.append(ClusterResponse(
+            cluster_id=cluster_id,
+            size=info["size"],
+            top_terms=info["top_terms"],
+            examples=info["examples"][:3],
+        ))
+    clusters.sort(key=lambda c: c.size, reverse=True)
+    return clusters
+
+
+@app.get("/clusters/{cluster_id}", response_model=ClusterResponse)
+def get_cluster(cluster_id: int, _=Depends(require_model)):
+    if cluster_id not in state.cluster_info:
+        raise HTTPException(status_code=404, detail=f"Кластер {cluster_id} не найден")
+
+    info = state.cluster_info[cluster_id]
+    return ClusterResponse(
+        cluster_id=cluster_id,
+        size=info["size"],
+        top_terms=info["top_terms"],
+        examples=info["examples"][:3],
+    )
+
+
+@app.get("/model/info", response_model=ModelInfoResponse)
+def get_model_info():
+    if not state.is_loaded:
+        return ModelInfoResponse(
+            n_clusters=0, n_anomalies=0, total_samples=0, model_loaded=False,
+        )
+    return ModelInfoResponse(
+        model_loaded=True,
+        **(state.metrics or {"n_clusters": 0, "n_anomalies": 0, "total_samples": 0}),
+    )
+
+
+@app.post("/train", response_model=TrainResponse)
+def train_model(
+    file: UploadFile = File(...),
+    min_cluster_size: int = Query(5, ge=2),
+    min_samples: int = Query(2, ge=1),
+):
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+
+    suffix = Path(file.filename).suffix if file.filename else ".log"
+    safe_name = f"{uuid.uuid4().hex}{suffix}"
+    filepath = DATA_DIR / safe_name
+
+    with open(filepath, "wb") as f:
+        shutil.copyfileobj(file.file, f)
+
+    try:
+        parsed_logs, texts = load_and_preprocess(str(filepath))
+
+        if len(texts) < min_cluster_size:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Слишком мало строк ({len(texts)}). Нужно минимум {min_cluster_size}.",
+            )
+
+        matrix, vectorizer_new = vectorize(texts)
+        labels_new, clusterer_new = cluster(matrix, min_cluster_size, min_samples)
+        info_new = build_cluster_info(texts, labels_new, matrix, vectorizer_new)
+        metrics_new = evaluate(matrix, labels_new)
+
+        threshold = compute_anomaly_threshold(matrix, labels_new, info_new)
+        info_new["_anomaly_threshold"] = threshold
+        metrics_new["anomaly_threshold"] = threshold
+
+        state.vectorizer = vectorizer_new
+        state.labels = labels_new
+        state.cluster_info = info_new
+        state.metrics = metrics_new
+        state.save()
+
+        return TrainResponse(**metrics_new)
+
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Ошибка обучения: {str(e)}")
+    finally:
+        filepath.unlink(missing_ok=True)
+
+
+@app.get("/health")
+def health():
+    return {"status": "ok", "model_loaded": state.is_loaded}
+
+
+if __name__ == "__main__":
+    import uvicorn
+    uvicorn.run(app, host="0.0.0.0", port=8000)
