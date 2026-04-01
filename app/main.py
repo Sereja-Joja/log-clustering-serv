@@ -7,10 +7,12 @@ from sqlalchemy.orm import Session
 from database import engine, get_db, Base
 from models import LogRecord
 
+from fastapi.staticfiles import StaticFiles
+from fastapi.responses import FileResponse
 from fastapi import FastAPI, HTTPException, UploadFile, File, Query, Depends
 from fastapi.middleware.cors import CORSMiddleware
 
-from preprocessing.preprocess import load_and_preprocess, preprocess, parse_line
+from preprocessing.preprocess import load_and_preprocess, preprocess, parse_line, mask_message
 from clust_model.clustering import (
     vectorize, cluster, build_cluster_info,
     compute_anomaly_threshold, evaluate, predict,
@@ -72,7 +74,7 @@ def preprocess_raw_log(raw_log: str) -> str:
     parsed = parse_line(raw_log)
     if parsed:
         return preprocess(parsed)
-    return raw_log.strip().lower()
+    return mask_message(raw_log)
 
 
 app = FastAPI(
@@ -89,6 +91,12 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+app.mount("/static", StaticFiles(directory="static"), name="static")
+
+@app.get("/", include_in_schema=False)
+def root():
+    return FileResponse("static/index.html")
 
 @app.post("/predict", response_model=PredictResponse,
           summary="Классифицировать лог",
@@ -115,12 +123,21 @@ def predict_event(request: PredictRequest, db: Session = Depends(get_db), _=Depe
 @app.post("/predict/batch", response_model=list[PredictResponse],
           summary="Классифицировать пакет логов",
           description="Принимает список строк логов и возвращает результат кластеризации для каждой.")
-def predict_batch(request: BatchPredictRequest, _=Depends(require_model)):
+def predict_batch(request: BatchPredictRequest, db: Session = Depends(get_db), _=Depends(require_model)):
     results = []
     for raw_log in request.raw_logs:
         preprocessed = preprocess_raw_log(raw_log)
         result = predict(preprocessed, state.vectorizer, state.cluster_info)
+        record = LogRecord(
+            raw_log=raw_log,
+            preprocessed=preprocessed,
+            cluster_id=result["cluster_id"],
+            distance=result["distance"],
+            is_anomaly=result["is_anomaly"],
+        )
+        db.add(record)
         results.append(PredictResponse(preprocessed=preprocessed, **result))
+    db.commit()
     return results
 
 
