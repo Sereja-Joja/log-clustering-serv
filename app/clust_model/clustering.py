@@ -37,7 +37,8 @@ def cluster(matrix, min_cluster_size=5, min_samples=2):
 def build_cluster_info(texts, labels, matrix, vectorizer):
     info = {}
     feature_names = vectorizer.get_feature_names_out()
-    dense_matrix = matrix.toarray()
+    normalized = normalize(matrix, norm='l2')
+    dense_matrix = normalized.toarray()
 
     for label in set(labels):
         mask = labels == label
@@ -60,9 +61,9 @@ def build_cluster_info(texts, labels, matrix, vectorizer):
     return info
 
 
-def compute_anomaly_threshold(matrix, labels, cluster_info, margin=1.0):
+def compute_anomaly_threshold(matrix, labels, cluster_info, margin=1.3):
 
-    dense = matrix.toarray()
+    dense = normalize(matrix, norm='l2').toarray()
     max_distances = []
 
     for label in set(labels):
@@ -111,6 +112,7 @@ def predict(text, vectorizer, cluster_info, anomaly_threshold=None):
         anomaly_threshold = cluster_info.get('_anomaly_threshold', 0.7)
 
     vec = vectorizer.transform([text]).toarray()
+    vec_normalized = normalize(vec, norm='l2')
 
     best_cluster = -1
     best_distance = float('inf')
@@ -119,7 +121,7 @@ def predict(text, vectorizer, cluster_info, anomaly_threshold=None):
         if cluster_id == -1 or isinstance(cluster_id, str):
             continue
         centroid = np.array(info['centroid']).reshape(1, -1)
-        dist = cosine_distances(vec, centroid)[0][0]
+        dist = cosine_distances(vec_normalized, centroid)[0][0]
         if dist < best_distance:
             best_distance = dist
             best_cluster = cluster_id

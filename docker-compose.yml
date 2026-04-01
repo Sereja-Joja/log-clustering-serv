@@ -1,0 +1,13 @@
+services:
+  api:
+    build: .
+    ports:
+      - "8000:8000"
+    volumes:
+      - model_data:/app/model
+      - db_data:/app/data
+    restart: unless-stopped
+
+volumes:
+  model_data:
+  db_data:

@@ -1,11 +1,28 @@
+# OS
 .DS_Store
+
+# Python
 __pycache__/
 *.pyc
 *.pyo
 .venv/
 venv/
 env/
+
+# IDE
 .idea/
 .vscode/
 *.swp
+
+# Model artifacts
+model/
+*.joblib
+
+# Database
+*.db
+
+# Environment
 .env
+
+# Data (logs.db, uploaded files)
+data/*.db
