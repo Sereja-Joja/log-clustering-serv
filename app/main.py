@@ -3,6 +3,10 @@ import shutil
 from contextlib import asynccontextmanager
 from pathlib import Path
 
+from sqlalchemy.orm import Session
+from database import engine, get_db, Base
+from models import LogRecord
+
 from fastapi import FastAPI, HTTPException, UploadFile, File, Query, Depends
 from fastapi.middleware.cors import CORSMiddleware
 
@@ -15,6 +19,7 @@ from clust_model.clustering import (
 from schemas import (
     PredictRequest, PredictResponse, BatchPredictRequest,
     ClusterResponse, ModelInfoResponse, TrainResponse,
+    LogRequestRecord,
 )
 
 MODEL_DIR = Path("model")
@@ -44,9 +49,9 @@ class AppState:
 
 state = AppState()
 
-
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    Base.metadata.create_all(bind=engine)
     state.load()
     if state.is_loaded:
         print(f"Модель загружена: {len(state.cluster_info)} кластеров")
@@ -85,9 +90,20 @@ app.add_middleware(
 )
 
 @app.post("/predict", response_model=PredictResponse)
-def predict_event(request: PredictRequest, _=Depends(require_model)):
+def predict_event(request: PredictRequest, db: Session = Depends(get_db), _=Depends(require_model)):
     preprocessed = preprocess_raw_log(request.raw_log)
     result = predict(preprocessed, state.vectorizer, state.cluster_info)
+
+    record = LogRecord(
+        raw_log=request.raw_log,
+        preprocessed=preprocessed,
+        cluster_id=result["cluster_id"],
+        distance=result["distance"],
+        is_anomaly=result["is_anomaly"],
+    )
+    db.add(record)
+    db.commit()
+
     return PredictResponse(preprocessed=preprocessed, **result)
 
 
@@ -146,6 +162,17 @@ def get_model_info():
         model_loaded=True,
         **(state.metrics or {"n_clusters": 0, "n_anomalies": 0, "total_samples": 0}),
     )
+
+@app.get("/history", response_model=list[LogRequestRecord])
+def get_history(
+    limit: int = Query(50, ge=1, le=500),
+    anomalies_only: bool = Query(False),
+    db: Session = Depends(get_db),
+):
+    query = db.query(LogRecord)
+    if anomalies_only:
+        query = query.filter(LogRecord.is_anomaly == True)
+    return query.order_by(LogRecord.created_at.desc()).limit(limit).all()
 
 
 @app.post("/train", response_model=TrainResponse)
