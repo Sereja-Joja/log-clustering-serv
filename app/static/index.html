@@ -477,7 +477,21 @@
             .cluster-item { grid-template-columns: 1fr; }
             .result-grid { grid-template-columns: 1fr; }
         }
+
+        .viz-container {
+            background: var(--bg);
+            border: 1px solid var(--border);
+            border-radius: 6px;
+            padding: 20px;
+            position: relative;
+        }
+
+        .viz-container canvas {
+            width: 100% !important;
+            height: 420px !important;
+        }
     </style>
+    <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.4/dist/chart.umd.min.js"></script>
 </head>
 <body>
 
@@ -497,6 +511,7 @@
 
 <nav class="nav">
     <div class="nav-item active" data-tab="analyze">Анализ</div>
+    <div class="nav-item" data-tab="visualization">Визуализация</div>
     <div class="nav-item" data-tab="clusters">Кластеры</div>
     <div class="nav-item" data-tab="history">История</div>
     <div class="nav-item" data-tab="model">Модель</div>
@@ -512,6 +527,13 @@
             <button class="btn btn-red" id="predictBtn" onclick="predictLog()">Анализировать</button>
         </div>
         <div id="predictResult"></div>
+    </div>
+
+    <div class="panel" id="panel-visualization">
+        <div class="section-label">Распределение событий по кластерам</div>
+        <div class="viz-container">
+            <canvas id="clusterChart"></canvas>
+        </div>
     </div>
 
     <div class="panel" id="panel-clusters">
@@ -557,6 +579,7 @@
             item.classList.add('active');
             document.getElementById('panel-' + item.dataset.tab).classList.add('active');
 
+            if (item.dataset.tab === 'visualization') loadVisualization();
             if (item.dataset.tab === 'clusters') loadClusters();
             if (item.dataset.tab === 'history') loadHistory(false);
             if (item.dataset.tab === 'model') loadModelInfo();
@@ -758,6 +781,124 @@
     document.getElementById('logInput').addEventListener('keydown', e => {
         if (e.ctrlKey && e.key === 'Enter') predictLog();
     });
+
+    let clusterChart = null;
+
+    async function loadVisualization() {
+        const container = document.querySelector('.viz-container');
+
+        try {
+            const res = await fetch(API + '/clusters');
+            if (!res.ok) {
+                container.innerHTML = '<div class="empty">Ошибка загрузки</div>';
+                return;
+            }
+            const clusters = await res.json();
+
+            if (!clusters.length) {
+                container.innerHTML = '<div class="empty">Модель не обучена</div>';
+                return;
+            }
+
+            const infoRes = await fetch(API + '/model/info');
+            const info = await infoRes.json();
+
+            const sorted = [...clusters].sort((a, b) => b.size - a.size);
+
+            const labels = sorted.map(c => {
+                const desc = c.description || c.examples[0] || '';
+                return desc.length > 30 ? desc.slice(0, 35) + '…' : desc;
+            });
+            const sizes = sorted.map(c => c.size);
+
+            const barColors = sorted.map(() => 'rgba(227, 30, 36, 0.75)');
+
+            if (info.n_anomalies > 0) {
+                labels.push('аномалии');
+                sizes.push(info.n_anomalies);
+                barColors.push('rgba(163, 163, 163, 0.65)');
+            }
+
+            container.innerHTML = '<canvas id="clusterChart"></canvas>';
+            const ctx = document.getElementById('clusterChart').getContext('2d');
+
+            if (clusterChart) clusterChart.destroy();
+
+            clusterChart = new Chart(ctx, {
+                type: 'bar',
+                data: {
+                    labels: labels,
+                    datasets: [{
+                        label: 'Событий',
+                        data: sizes,
+                        backgroundColor: barColors,
+                        borderColor: barColors.map(c => c.replace(/[\d.]+\)$/, '1)')),
+                        borderWidth: 1,
+                        borderRadius: 3,
+                    }]
+                },
+                options: {
+                    responsive: true,
+                    maintainAspectRatio: false,
+                    animation: { duration: 500 },
+                    plugins: {
+                        legend: { display: false },
+                        tooltip: {
+                            callbacks: {
+                                title: function(ctx) {
+                                    const i = ctx[0].dataIndex;
+                                    if (i < sorted.length) {
+                                        return 'Кластер #' + sorted[i].cluster_id;
+                                    }
+                                    return 'Аномалии (не распознаны)';
+                                },
+                                afterTitle: function(ctx) {
+                                    const i = ctx[0].dataIndex;
+                                    if (i < sorted.length) {
+                                        return sorted[i].top_terms.join(', ');
+                                    }
+                                    return '';
+                                },
+                                label: function(ctx) {
+                                    return ctx.raw + ' событий';
+                                }
+                            },
+                            bodyFont: { family: "'IBM Plex Mono', monospace", size: 11 },
+                            titleFont: { family: "'IBM Plex Sans', sans-serif", size: 12, weight: 600 },
+                            padding: 12,
+                        },
+                    },
+                    scales: {
+                        x: {
+                            grid: { display: false },
+                            ticks: {
+                                font: { family: "'IBM Plex Mono', monospace", size: 10 },
+                                color: '#737373',
+                                maxRotation: 90,
+                                minRotation: 25,
+                            },
+                        },
+                        y: {
+                            title: {
+                                display: true,
+                                text: 'Количество событий',
+                                font: { family: "'IBM Plex Mono', monospace", size: 11 },
+                                color: '#737373',
+                            },
+                            grid: { color: '#f0f0f0' },
+                            ticks: {
+                                font: { size: 10 },
+                                color: '#a3a3a3',
+                            },
+                            beginAtZero: true,
+                        },
+                    },
+                },
+            });
+        } catch {
+            container.innerHTML = '<div class="empty">Ошибка загрузки визуализации</div>';
+        }
+    }
 
     checkHealth();
 </script>

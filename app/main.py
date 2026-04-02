@@ -12,6 +12,7 @@ from fastapi.responses import FileResponse
 from fastapi import FastAPI, HTTPException, UploadFile, File, Query, Depends
 from fastapi.middleware.cors import CORSMiddleware
 
+from sklearn.preprocessing import normalize
 from preprocessing.preprocess import load_and_preprocess, preprocess, parse_line, mask_message
 from clust_model.clustering import (
     vectorize, cluster, build_cluster_info,
@@ -158,6 +159,7 @@ def get_clusters(
         clusters.append(ClusterResponse(
             cluster_id=cluster_id,
             size=info["size"],
+            description=info["description"],
             top_terms=info["top_terms"],
             examples=info["examples"][:3],
         ))
@@ -239,11 +241,12 @@ def train_model(
             )
 
         matrix, vectorizer_new = vectorize(texts)
-        labels_new, clusterer_new = cluster(matrix, min_cluster_size, min_samples)
-        info_new = build_cluster_info(texts, labels_new, matrix, vectorizer_new)
-        metrics_new = evaluate(matrix, labels_new)
+        dense = normalize(matrix, norm='l2').toarray()   
+        labels_new, clusterer_new = cluster(dense, min_cluster_size, min_samples)
+        info_new = build_cluster_info(texts, labels_new, dense, vectorizer_new)
+        metrics_new = evaluate(dense, labels_new)
 
-        threshold = compute_anomaly_threshold(matrix, labels_new, info_new)
+        threshold = compute_anomaly_threshold(dense, labels_new, info_new)
         info_new["_anomaly_threshold"] = threshold
         metrics_new["anomaly_threshold"] = threshold
 

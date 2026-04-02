@@ -19,26 +19,24 @@ def vectorize(texts):
 
     return matrix, vectorizer
 
-def cluster(matrix, min_cluster_size=5, min_samples=2):
+def cluster(dense, min_cluster_size=5, min_samples=2):
     clusterer = hdbscan.HDBSCAN(
         min_cluster_size=min_cluster_size,
         min_samples=min_samples,
         metric='euclidean',
         prediction_data=True,
     )
-    normalized = normalize(matrix, norm='l2')
-    labels = clusterer.fit_predict(normalized.toarray())
+    labels = clusterer.fit_predict(dense)
     n_clusters = len(set(labels)) - (1 if -1 in labels else 0)
     n_anomalies = int(np.sum(labels == -1))
     print(f"Кластеров: {n_clusters}, аномалий: {n_anomalies} из {len(labels)}")
 
     return labels, clusterer
 
-def build_cluster_info(texts, labels, matrix, vectorizer):
+def build_cluster_info(texts, labels, dense, vectorizer):
     info = {}
     feature_names = vectorizer.get_feature_names_out()
-    normalized = normalize(matrix, norm='l2')
-    dense_matrix = normalized.toarray()
+    dense_matrix = dense
 
     for label in set(labels):
         mask = labels == label
@@ -61,9 +59,7 @@ def build_cluster_info(texts, labels, matrix, vectorizer):
     return info
 
 
-def compute_anomaly_threshold(matrix, labels, cluster_info, margin=1.3):
-
-    dense = normalize(matrix, norm='l2').toarray()
+def compute_anomaly_threshold(dense, labels, cluster_info, margin=1.3):
     max_distances = []
 
     for label in set(labels):
@@ -85,7 +81,7 @@ def compute_anomaly_threshold(matrix, labels, cluster_info, margin=1.3):
           f"(макс. радиус={max(max_distances):.4f}, margin={margin})")
     return threshold
 
-def evaluate(matrix, labels):
+def evaluate(dense, labels):
     non_noise = labels != -1
     n_clusters = len(set(labels[non_noise]))
 
@@ -96,7 +92,7 @@ def evaluate(matrix, labels):
     }
 
     if n_clusters >= 2:
-        score = silhouette_score(matrix.toarray()[non_noise], labels[non_noise])
+        score = silhouette_score(dense[non_noise], labels[non_noise])
         result['silhouette_score'] = round(float(score), 4)
 
     return result
@@ -134,6 +130,7 @@ def predict(text, vectorizer, cluster_info, anomaly_threshold=None):
         'is_anomaly': is_anomaly,
         'description': cluster_info.get(best_cluster, {}).get('description', ''),
         'cluster_size': cluster_info.get(best_cluster, {}).get('size', 0),
+        'top_terms': cluster_info.get(best_cluster, {}).get('top_terms', []),
     }
 
 def save_model(directory, vectorizer, labels, cluster_info, metrics=None):

@@ -18,6 +18,7 @@ class PredictResponse(BaseModel):
     description: str
     cluster_size: int
     preprocessed: str
+    top_terms: list[str] = []
 
 
 class BatchPredictRequest(BaseModel):
@@ -27,6 +28,7 @@ class BatchPredictRequest(BaseModel):
 class ClusterResponse(BaseModel):
     cluster_id: int
     size: int
+    description: str = ""
     top_terms: list[str]
     examples: list[str]
 
